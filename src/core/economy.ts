@@ -453,6 +453,10 @@ export interface RoundConfig {
   /** Chance for each prop to spawn golden this round. */
   goldChance: number;
   abilities: Record<AbilityId, AbilityConfig>;
+  /** Rivals mode: how many AI holes roam with the player. */
+  rivals?: number;
+  /** Rivals mode: a repeating city, no end but quitting (World wraps holes at the seam). */
+  endless?: boolean;
 }
 
 /**

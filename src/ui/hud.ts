@@ -4,6 +4,7 @@ import { levelToEat, mapDef } from '../core/economy';
 import { formatCash, formatDuration, formatPercent } from '../core/format';
 import type { World } from '../core/world';
 import { h, setText, toggleClass } from './dom';
+import { icon } from './icons';
 
 interface AbilityButton {
   id: AbilityId;
@@ -37,6 +38,9 @@ export class Hud {
   private pool: HTMLDivElement[] = [];
   private shownCash = 0;
   private casual = false;
+  private rivals = false;
+  private board: HTMLDivElement;
+  private boardAcc = 0;
   onAbility: ((id: AbilityId) => void) | null = null;
   onPause: (() => void) | null = null;
 
@@ -47,7 +51,7 @@ export class Hud {
     this.snack = h('div', { class: 'size-snack' });
     this.cash = h('div', { class: 'hud-cash' }, '$0');
     this.pct = h('div', { class: 'hud-pct' }, '0% eaten');
-    const pauseBtn = h('button', { class: 'icon-btn hud-pause', title: 'Pause (Esc)', 'aria-label': 'Pause' }, '⏸');
+    const pauseBtn = h('button', { class: 'icon-btn hud-pause', title: 'Pause (Esc)', 'aria-label': 'Pause' }, icon('pause', 22));
     pauseBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -63,6 +67,7 @@ export class Hud {
     this.floaterLayer = h('div', { class: 'floaters' });
     this.bannerEl = h('div', { class: 'banner', role: 'status', 'aria-live': 'polite' });
     this.hintEl = h('div', { class: 'hud-hint hidden' });
+    this.board = h('div', { class: 'hud-board hidden' });
     this.root = h(
       'div',
       { class: 'hud hidden' },
@@ -72,6 +77,7 @@ export class Hud {
       this.floaterLayer,
       this.bannerEl,
       this.hintEl,
+      this.board,
     );
     parent.appendChild(this.root);
   }
@@ -83,6 +89,9 @@ export class Hud {
   setup(world: World): void {
     this.shownCash = 0;
     this.casual = world.cfg.casual;
+    this.rivals = !!world.cfg.endless;
+    toggleClass(this.board, 'hidden', !this.rivals);
+    this.boardAcc = 0;
     this.abilityBar.innerHTML = '';
     this.abilities = [];
     for (const a of ABILITIES) {
@@ -123,8 +132,8 @@ export class Hud {
       if (this.hintTimer <= 0) this.hideHint();
     }
     const t = world.timeLeft;
-    setText(this.timer, this.casual ? formatDuration(world.endedAt || world.time) : formatDuration(Math.ceil(t)));
-    toggleClass(this.timer, 'urgent', !this.casual && t <= 10 && world.running);
+    setText(this.timer, this.casual || this.rivals ? formatDuration(world.endedAt || world.time) : formatDuration(Math.ceil(t)));
+    toggleClass(this.timer, 'urgent', !this.casual && !this.rivals && t <= 10 && world.running);
     const lvl = world.main.level;
     setText(this.sizeNum, String(lvl + 1));
     const p = Math.round(world.levelProgress * 100);
@@ -135,7 +144,11 @@ export class Hud {
       next ? `Next: ${OBJECT_TYPES[next.t].name} @ ${levelToEat(next.f) + 1}` : world.atMaxSize ? 'Max size! Eat everything!' : 'Eat everything!',
     );
 
-    if (this.casual) {
+    if (this.rivals) {
+      this.shownCash += (world.cash + world.rivalCoins - this.shownCash) * Math.min(1, dt * 10);
+      setText(this.cash, `${Math.floor(this.shownCash)} coins`);
+      this.updateBoard(world, dt);
+    } else if (this.casual) {
       const goal = mapDef(world.cfg.mapId).goal;
       setText(this.cash, `${lvl >= goal ? '✅' : '🎯'} Size ${goal + 1}`);
     } else {
@@ -144,7 +157,7 @@ export class Hud {
       if (world.cash - this.shownCash < 0.5) this.shownCash = world.cash;
       setText(this.cash, formatCash(this.shownCash));
     }
-    setText(this.pct, `${formatPercent(world.percentEaten)} eaten`);
+    setText(this.pct, this.rivals ? `${world.main.kills} swallowed` : `${formatPercent(world.percentEaten)} eaten`);
 
     const c = world.combo;
     toggleClass(this.combo, 'active', c >= 3);
@@ -165,6 +178,18 @@ export class Hud {
       toggleClass(b.el, 'active', st.active > 0);
       setText(b.label, st.cd > 0 ? String(Math.ceil(st.cd)) : (ABILITIES.find((a) => a.id === b.id)!.key.split(' / ').pop() ?? ''));
     }
+  }
+
+  /** Rivals: the holes by size, a few times a second. */
+  private updateBoard(world: World, dt: number): void {
+    this.boardAcc -= dt;
+    if (this.boardAcc > 0) return;
+    this.boardAcc = 0.3;
+    const rows = world.holes
+      .filter((x) => x.main || x.rival)
+      .map((x) => ({ name: x.main ? 'You' : x.name, size: x.level + 1, me: x.main }))
+      .sort((a, b) => b.size - a.size || (a.me ? -1 : 1));
+    this.board.replaceChildren(...rows.map((r) => h('div', { class: `row${r.me ? ' me' : ''}` }, h('span', null, r.name), h('span', null, String(r.size)))));
   }
 
   bumpCash(): void {

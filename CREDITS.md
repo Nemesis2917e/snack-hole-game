@@ -1,5 +1,11 @@
 # Credits
 
+## Game
+
+Snack Hole was created by SamadiPour (MIT license, see LICENSE). The Android / Flutter WebView port,
+mobile menus, Tour upgrades and Rivals mode were added by ForgeByte Tech under the same license.
+The in-game Credits screen (`src/credits.ts`) shows this and the full license text.
+
 ## Assets
 
 All 3D props, maps, textures, particles and UI art are generated procedurally in code
@@ -40,4 +46,4 @@ Credited with thanks anyway.
 | tsx (dev) | https://github.com/privatenumber/tsx | MIT |
 | playwright-core (dev, smoke tests) | https://playwright.dev | Apache-2.0 |
 
-Emoji used as UI icons are rendered by the player's system font.
+Most card icons are emoji rendered by the player's system font; buttons over the world (settings, pause, map arrows, upgrades) use inline SVG icons (`src/ui/icons.ts`).

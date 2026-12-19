@@ -1,3 +1,4 @@
+import { LIBS, MIT_LICENSE, MUSIC, ORIGINAL, PORT } from '../credits';
 import type { MapId } from '../config/balance';
 import { mapDef, startLevel, type SingularityPreview } from '../core/economy';
 import { formatCash, formatDuration, formatNumber, formatPercent, formatRate } from '../core/format';
@@ -158,6 +159,8 @@ export interface PauseInfo {
   mapName: string;
   /** Casual Tour round: seconds played and share of the map eaten (it has no timer or cash). */
   tour: { played: number; percent: number } | null;
+  /** Rivals round: no timer or goal, just your size and coins. */
+  rivals?: { size: number; swallowed: number; coins: number } | null;
   onSettings: () => void;
   onQuit: () => void;
 }
@@ -169,11 +172,13 @@ export function showPause(info: PauseInfo, onClose: () => void): ModalHandle {
     h(
       'div',
       { class: 'pause' },
-      h('h2', null, '⏸ Paused'),
+      h('h2', null, 'Paused'),
       h(
         'p',
         { class: 'modal-text' },
-        t
+        info.rivals
+          ? `${info.mapName} · size ${info.rivals.size} · ${info.rivals.swallowed} swallowed · ${info.rivals.coins} coins so far`
+          : t
           ? `${info.mapName} · ${formatDuration(t.played)} played · ${formatPercent(t.percent)} eaten`
           : `${info.mapName} · ${formatDuration(Math.ceil(info.timeLeft))} left · ${formatCash(info.cash)} so far`,
       ),
@@ -191,13 +196,13 @@ export function showPause(info: PauseInfo, onClose: () => void): ModalHandle {
               info.onQuit();
             },
           },
-          t ? 'Leave map' : 'End round',
+          t || info.rivals ? 'Leave map' : 'End round',
         ),
       ),
       h(
         'p',
         { class: 'set-hint' },
-        t ? 'Press Esc to resume. Leaving keeps your best size and %, but the map starts over next time.' : 'Press Esc to resume. Ending early keeps the cash you ate.',
+        info.rivals ? 'Press Esc to resume. Leaving keeps the coins you earned.' : t ? 'Press Esc to resume. Leaving keeps your best size and %, but the map starts over next time.' : 'Press Esc to resume. Ending early keeps the cash you ate.',
       ),
     ),
     { cls: 'pause-modal', onClose },
@@ -640,7 +645,57 @@ export function showSettings(api: SettingsApi): void {
         ),
       ),
       import.meta.env.DEV ? h('p', { class: 'set-hint' }, 'Tip: press ` (backtick) for the debug panel.') : null,
+      h('button', { class: 'btn ghost credits-btn', onclick: () => showCredits() }, 'Credits & license'),
       h('button', { class: 'btn primary', onclick: () => m.close() }, 'Done'),
     ),
   );
+}
+
+/** Settings > Credits: the original game, this port, the MIT license and third-party assets. */
+export function showCredits(): void {
+  const m = modal(
+    h(
+      'div',
+      { class: 'credits' },
+      h('h2', null, 'Credits & license'),
+      h('div', { class: 'set-sub' }, 'Original game'),
+      h('p', { class: 'modal-text left' }, `${ORIGINAL.name} was created by ${ORIGINAL.author} and is released under the MIT license. All game design, maps, props, sounds and code in the original are theirs.`),
+      h('p', { class: 'modal-text left' }, `${ORIGINAL.repo}\n${ORIGINAL.itch}`),
+      h('div', { class: 'set-sub' }, 'This version'),
+      h('p', { class: 'modal-text left' }, `A Flutter port by ${PORT.by}: ${PORT.what} It is a modified copy of the original, shared under the same MIT license.`),
+      h('div', { class: 'set-sub' }, 'MIT license'),
+      h('pre', { class: 'license-text' }, MIT_LICENSE),
+      h('div', { class: 'set-sub' }, 'Music (CC0, OpenGameArt)'),
+      h('p', { class: 'modal-text left' }, MUSIC.map(([map, track, by]) => `${map}: ${track} by ${by}`).join('\n')),
+      h('div', { class: 'set-sub' }, 'Libraries and fonts'),
+      h('p', { class: 'modal-text left' }, LIBS.map(([n, l]) => `${n} (${l})`).join('\n')),
+      h('button', { class: 'btn primary', onclick: () => m.close() }, 'Close'),
+    ),
+    { cls: 'credits-modal' },
+  );
+}
+
+export interface RivalResults {
+  mapName: string;
+  size: number;
+  swallowed: number;
+  eaten: number;
+  coins: number;
+  newBest: boolean;
+}
+
+/** End of a Rivals round: what it earned. */
+export function showRivalResults(r: RivalResults, onDone: () => void): ModalHandle {
+  const m = modal(
+    h(
+      'div',
+      { class: 'results' },
+      h('h2', { class: 'res-title' }, r.newBest ? 'New best size!' : 'Round over'),
+      h('p', { class: 'modal-text' }, `${r.mapName} · size ${r.size} · ${r.swallowed} rival${r.swallowed === 1 ? '' : 's'} swallowed · ${r.eaten} props eaten`),
+      h('div', { class: 'res-cash' }, `+${r.coins} coins`),
+      h('button', { class: 'btn primary big', onclick: () => m.close() }, 'Continue'),
+    ),
+    { dismissable: false, onClose: onDone },
+  );
+  return m;
 }

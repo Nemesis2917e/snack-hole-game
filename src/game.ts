@@ -1,4 +1,4 @@
-import { ABILITIES, AUTOSAVE_SECONDS, MAPS, SKINS, type AbilityId, type DmUpgradeId, type MapId, type UpgradeId } from './config/balance';
+import { ABILITIES, AUTOSAVE_SECONDS, MAPS, SKINS, type AbilityId, type DmUpgradeId, type MapId, type TourUpId, type UpgradeId } from './config/balance';
 import { Audio } from './audio/audio';
 import { checkAchievements } from './core/achievements';
 import { Bot } from './core/bot';
@@ -7,7 +7,7 @@ import { setScientific } from './core/format';
 import { generateMap } from './core/mapgen';
 import { settleRound, summarizeRound } from './core/round';
 import { encodeSaveText, serialize, type SaveData } from './core/save';
-import { nextTourMap, openNextTourMap, settleTour, tourRoundConfig } from './core/tour';
+import { buyTourUp, coinsFor, nextTourMap, openNextTourMap, rivalsMap, rivalsRoundConfig, settleTour, tourLockReason, tourRoundConfig } from './core/tour';
 import { World } from './core/world';
 import { devFlags } from './dev/flags';
 import { SaveStore } from './persistence';
@@ -16,12 +16,12 @@ import { pauseThumbs, prewarmThumbs } from './render/thumbs';
 import { RoundFeedback, type GameState } from './round-fx';
 import { applySettings, openSettingsDialog } from './settings-flow';
 import type { DebugPanel } from './ui/debug';
-import { activateFocused, anyModalOpen, infoDialog, showOffline, showPause, singularityDialog, type ModalHandle } from './ui/dialogs';
+import { activateFocused, anyModalOpen, infoDialog, showOffline, showPause, showRivalResults, singularityDialog, type ModalHandle } from './ui/dialogs';
 import { showFatal } from './ui/fatal';
 import { Hub } from './ui/hub';
 import { Hud } from './ui/hud';
 import { Input, PAD } from './ui/input';
-import type { HubApi } from './ui/tabs';
+import type { HubApi, HubMode } from './ui/tabs';
 import { toast } from './ui/toast';
 
 /** Consecutive failing frames before the game stops and shows an error screen. */
@@ -44,6 +44,8 @@ export class Game implements HubApi {
   private saveTimer = 0;
   private last = performance.now();
   private hubRestart = 0;
+  /** Map shown behind the hub: the selected one, or a closed one being previewed. */
+  private viewing: MapId = 'suburb';
   private hiddenAt = 0;
   /** Map the current Tour round opened, for its results screen. */
   private tourOpened: MapId | null = null;
@@ -83,7 +85,10 @@ export class Game implements HubApi {
     this.input.onPadButton = (b) => this.onPadButton(b);
     this.input.onKey = (key) => {
       if (key === '`' || key === '~') this.debug?.toggle();
-      if (key === 'Escape' && this.state === 'hub' && !anyModalOpen()) this.openSettings();
+      if (key === 'Escape' && this.state === 'hub' && !anyModalOpen()) {
+        if (this.hub.sheetIsOpen) this.hub.setSheet(false);
+        else this.openSettings();
+      }
       // With a dialog open (the pause menu included) dialogs.ts handles Esc and stops it reaching here.
       if (key === 'Escape' && this.state === 'round' && !anyModalOpen()) this.pause();
       if ((key === 'Enter' || key === ' ') && this.state === 'hub' && !anyModalOpen() && document.activeElement === document.body) this.play();
@@ -192,20 +197,41 @@ export class Game implements HubApi {
     this.input.reset();
     this.hud.show(false);
     this.hub.show(true);
+    this.viewing = this.selectedMap();
     this.startDemo();
     this.audio.setAmbient(this.hubMap());
     this.audio.setMusicMode('hub');
   }
 
-  /** The map PLAY starts: the selected Tour map in Tour mode, else the selected map. */
+  /** The hub's current mode. */
+  get mode(): HubMode {
+    const t = this.save.tour;
+    return !t.active ? 'classic' : t.rivals ? 'rivals' : 'tour';
+  }
+
+  /** The map PLAY starts in the current mode. */
+  private selectedMap(): MapId {
+    return this.mode === 'classic' ? this.save.selectedMap : this.save.tour.selectedMap;
+  }
+
+  /** The map shown behind the hub (also what the arrows step from). */
+  get viewedMap(): MapId {
+    return this.viewing;
+  }
+
   private hubMap(): MapId {
-    return this.save.tour.active ? this.save.tour.selectedMap : this.save.selectedMap;
+    return this.viewing;
+  }
+
+  /** Why `id` cannot be played in the current mode, or null. */
+  mapLock(id: MapId): string | null {
+    return this.mode === 'classic' ? eco.mapLockReason(this.save, id) : tourLockReason(this.save, id);
   }
 
   /** Attract mode behind the hub: a bot-driven hole roams the map PLAY starts. */
   private startDemo(): void {
     const mapId = this.hubMap();
-    const cfg = this.save.tour.active ? tourRoundConfig(mapId) : eco.buildRoundConfig(this.save, mapId);
+    const cfg = this.mode !== 'classic' ? tourRoundConfig(mapId, this.save) : eco.buildRoundConfig(this.save, mapId);
     cfg.startLevel = Math.max(5, cfg.startLevel + 3);
     cfg.helpers = 0;
     cfg.cashMult = 0;
@@ -216,8 +242,13 @@ export class Game implements HubApi {
   }
 
   play(): void {
-    if (this.state !== 'hub' || anyModalOpen()) return;
-    if (this.save.tour.active) this.startTour(this.save.tour.selectedMap);
+    if (this.state !== 'hub' || anyModalOpen() || this.hub.sheetIsOpen) return;
+    if (this.mapLock(this.viewing)) {
+      this.audio.deny();
+      return;
+    }
+    if (this.mode === 'rivals') this.begin(() => rivalsRoundConfig(this.save.tour.selectedMap, this.save));
+    else if (this.mode === 'tour') this.startTour(this.save.tour.selectedMap);
     else this.begin(() => eco.buildRoundConfig(this.save));
   }
 
@@ -225,7 +256,7 @@ export class Game implements HubApi {
   private startTour(id: MapId): void {
     if (!this.save.tour.maps[id]) return;
     this.save.tour.selectedMap = id;
-    this.begin(() => tourRoundConfig(id));
+    this.begin(() => tourRoundConfig(id, this.save));
   }
 
   private begin(config: () => eco.RoundConfig): void {
@@ -243,7 +274,8 @@ export class Game implements HubApi {
     this.audio.click();
     this.setState('round');
     this.hub.show(false);
-    this.world = new World(generateMap(cfg.mapId), cfg, { seed: devFlags.seed ?? (Date.now() & 0xffffff) + 1 });
+    const base = generateMap(cfg.mapId);
+    this.world = new World(cfg.endless ? rivalsMap(base) : base, cfg, { seed: devFlags.seed ?? (Date.now() & 0xffffff) + 1 });
     this.renderer.setWorld(this.world);
     this.hud.setup(this.world);
     this.hud.show(true);
@@ -254,7 +286,11 @@ export class Game implements HubApi {
     // The Tour can be a player's first round ever: it gets the steering tip then.
     const firstEver = this.save.stats.rounds === 0 && MAPS.every((m) => this.save.tour.bestPct[m.id] === 0);
     const steer = matchMedia('(pointer: coarse)').matches ? '👆 Drag anywhere to steer the hole' : '🖱️ Point where you want to go (or use WASD / arrows)';
-    if (cfg.casual) {
+    if (cfg.endless) {
+      this.hud.banner('GO!', `${map.name} · Rivals`);
+      if (firstEver) this.hud.hint(steer, 9);
+      else this.hud.hint('Swallow smaller holes. A bigger hole will swallow you!', 7);
+    } else if (cfg.casual) {
       const next = nextTourMap(cfg.mapId);
       this.hud.banner('GO!', `${map.name} · Casual Tour`);
       if (firstEver) this.hud.hint(steer, 9);
@@ -286,6 +322,7 @@ export class Game implements HubApi {
         cash: w.cash,
         mapName: eco.mapDef(w.cfg.mapId).name,
         tour: w.cfg.casual ? { played: w.time, percent: w.percentEaten } : null,
+        rivals: w.cfg.endless ? { size: w.main.level + 1, swallowed: w.main.kills, coins: coinsFor(w.cash + w.rivalCoins) } : null,
         onSettings: () => this.openSettings(),
         onQuit: () => {
           if (this.world === w && w.running) w.timeLeft = 0;
@@ -322,6 +359,17 @@ export class Game implements HubApi {
     this.setState('results');
     this.input.enabled = false;
     this.input.reset();
+    if (w.cfg.endless) {
+      const t = this.save.tour;
+      const coins = coinsFor(w.cash + w.rivalCoins);
+      const size = w.main.level + 1;
+      const newBest = size > t.rivalBest && t.rivalBest > 0;
+      t.coins += coins;
+      t.rivalBest = Math.max(t.rivalBest, size);
+      this.persist();
+      showRivalResults({ mapName: eco.mapDef(w.cfg.mapId).name, size, swallowed: w.main.kills, eaten: w.eaten, coins, newBest }, () => this.enterHub());
+      return;
+    }
     if (w.cfg.casual) {
       const r = settleTour(this.save, summarizeRound(w));
       this.persist();
@@ -400,6 +448,7 @@ export class Game implements HubApi {
       const ts = performance.now();
       for (let i = 0; i < steps; i++) w.step(dt / steps);
       try {
+        this.noteCityEvents(w);
         this.fx.handleEvents(w);
       } finally {
         // Drop the batch even when a handler throws, so one bad event never replays every frame.
@@ -427,6 +476,25 @@ export class Game implements HubApi {
     }
     if (this.debug?.open) this.debug.refresh();
     this.frameMs += (performance.now() - t0 - this.frameMs) * 0.05;
+  }
+
+  /** Rivals events the shared feedback does not know: the camera follows seam jumps, and duels get a banner. */
+  private noteCityEvents(w: World): void {
+    for (const e of w.events) {
+      if (e.k === 'wrap') this.renderer.shiftCamera(e.dx, e.dz);
+      else if (e.k === 'holeEat' && this.state === 'round') {
+        const eater = w.holes[e.eater];
+        const victim = w.holes[e.victim];
+        if (eater.main) {
+          this.hud.banner('SWALLOWED!', victim.name, 'small');
+          this.audio.levelUp();
+        } else if (victim.main) {
+          this.hud.banner('EATEN!', `${eater.name} swallowed you`, 'small');
+          this.audio.deny();
+          this.fx.shake(1);
+        }
+      }
+    }
   }
 
   /** Opens the next Tour map the moment the round reaches the goal, so leaving the tab keeps it. */
@@ -496,20 +564,33 @@ export class Game implements HubApi {
   selectMap(id: MapId): void {
     if (!this.save.maps[id] || this.state !== 'hub') return;
     this.save.selectedMap = id;
+    this.viewing = id;
     this.afterHubMapChange();
   }
 
-  selectTourMap(id: MapId): void {
-    if (!this.save.tour.maps[id] || this.state !== 'hub' || id === this.save.tour.selectedMap) return;
-    this.save.tour.selectedMap = id;
+  /** The map arrows: select the map when it is open in this mode, otherwise only preview it (PLAY stays locked). */
+  viewMap(id: MapId): void {
+    if (this.state !== 'hub' || id === this.viewing) return;
+    this.viewing = id;
+    if (!this.mapLock(id)) {
+      if (this.mode === 'classic') this.save.selectedMap = id;
+      else this.save.tour.selectedMap = id;
+    }
     this.afterHubMapChange();
   }
 
-  /** The Classic / Tour switch above PLAY. */
-  setTourMode(on: boolean): void {
-    if (this.state !== 'hub' || this.save.tour.active === on) return;
-    this.save.tour.active = on;
+  /** The Classic / Tour / Rivals switch above PLAY. */
+  setMode(mode: HubMode): void {
+    if (this.state !== 'hub' || this.mode === mode) return;
+    this.save.tour.active = mode !== 'classic';
+    this.save.tour.rivals = mode === 'rivals';
+    this.viewing = this.selectedMap();
     this.afterHubMapChange();
+  }
+
+  buyTourUp(id: TourUpId): void {
+    this.afterPurchase(buyTourUp(this.save, id), false);
+    this.hub.markDirty();
   }
 
   /** The map behind the hub follows what PLAY starts. */

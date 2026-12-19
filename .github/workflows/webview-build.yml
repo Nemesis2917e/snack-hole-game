@@ -1,0 +1,33 @@
+name: WebView build
+
+# Builds the game for the Flutter WebView: relative asset paths, no service worker.
+# Run it from the Actions tab (Run workflow), then download "snack-hole-webview" from the run page.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - LICENSE
+      - screenshots/**
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run itch
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snack-hole-webview
+          path: itch/snack-hole.zip
+          if-no-files-found: error

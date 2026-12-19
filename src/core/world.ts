@@ -1,4 +1,4 @@
-import { ABILITIES, ABILITY_LEVEL, GOLDEN, HELPERS, MAP_CLEARED_FRACTION, ROUND_END, SIZE, TOUR, type AbilityId } from '../config/balance';
+import { ABILITIES, ABILITY_LEVEL, GOLDEN, HELPERS, MAP_CLEARED_FRACTION, RIVALS, ROUND_END, SIZE, TOUR, type AbilityId } from '../config/balance';
 import { OBJECT_TYPES, baseValueOf, distToSolid, footprintOf, solidShape, typeId, xpOf } from '../config/objects';
 import {
   comboMult,
@@ -100,6 +100,11 @@ export class WObj {
   fly = false;
   /** Falling from the sky (UFO drops). */
   dropVy = 0;
+  /** Rivals mode: where the prop started, so it can come back after it was eaten. */
+  homeX = 0;
+  homeZ = 0;
+  homeFrom = 0;
+  homeTo = 0;
 }
 
 export class WHole {
@@ -114,6 +119,13 @@ export class WHole {
   level = 0;
   xp = 0;
   main = true;
+  /** Rivals mode: a growing AI hole that competes with the player. */
+  rival = false;
+  name = '';
+  /** Seconds left of protection after (re)spawning: a shielded hole cannot be swallowed. */
+  shield = 0;
+  /** Holes this one has swallowed. */
+  kills = 0;
   // helper AI
   tx = 0;
   tz = 0;
@@ -129,6 +141,10 @@ export type WEvent =
   | { k: 'tick'; s: number }
   | { k: 'event'; id: EventId; on: boolean }
   | { k: 'timeUp' }
+  /** Rivals: `eater` swallowed `victim` (hole indices). */
+  | { k: 'holeEat'; eater: number; victim: number }
+  /** Rivals: the player's hole crossed the city seam and moved by (dx, dz); the camera follows. */
+  | { k: 'wrap'; dx: number; dz: number }
   | { k: 'cleared' }
   /** Nothing reachable is left: the round finishes early with a time bonus. */
   | { k: 'snackedOut'; bonusFrac: number }
@@ -249,6 +265,14 @@ export class World {
   timeBonus = 0;
   private endDelay = 0;
   private reachCheck = 0;
+  /** Rivals: width of one map copy; holes wrap by it at the edge of the middle copy (0 = bounded map). */
+  readonly period: number;
+  /** Rivals: eaten props waiting to come back, oldest first. */
+  private readonly respawns: { o: WObj; at: number }[] = [];
+  /** Rivals: coins from swallowing rivals (on top of `cash`). */
+  rivalCoins = 0;
+  /** Rivals: times the player was swallowed. */
+  deaths = 0;
   /** Casual rounds: seconds catch-up has waited for the props the current size brought within reach. */
   private catchUpWait = 0;
   /** Objects sorted by footprint, for reachableLeft. */
@@ -289,6 +313,7 @@ export class World {
     this.grid = new SpatialGrid<WObj>(map.size, 8);
     this.block = blockMapFor(map);
     this.timeLeft = opts.demo ? Infinity : cfg.roundTime;
+    this.period = cfg.endless ? map.size / RIVALS.tiles : 0;
     // Each ability starts the round `startCharge` charged: Dash ready, Vortex and Mega Mouth empty.
     for (const a of ABILITIES) this.abilities[a.id].cd = cfg.abilities[a.id].cooldown * (1 - a.startCharge);
 
@@ -297,6 +322,8 @@ export class World {
       o.x = s.x;
       o.z = s.z;
       o.rot = s.rot;
+      o.homeX = s.x;
+      o.homeZ = s.z;
       // Map % is weighted by ground area, so landmarks count for more than a pile of cones.
       o.w = o.f * o.f;
       this.weightTotal += o.w;
@@ -310,8 +337,8 @@ export class World {
           o.mv = MV_GRAPH;
           o.graph = mv.graph;
           o.lane = mv.lane;
-          o.from = mv.from;
-          o.to = mv.to;
+          o.from = o.homeFrom = mv.from;
+          o.to = o.homeTo = mv.to;
           this.initGraphMover(o);
         } else {
           o.mv = MV_WANDER;
@@ -330,7 +357,8 @@ export class World {
     }
 
     this.roundEvents = new RoundEvents(this);
-    if (!opts.demo) this.roundEvents.setup();
+    // Random events place props by map coordinates and run on timers: not in the repeating city.
+    if (!opts.demo && !cfg.endless) this.roundEvents.setup();
     for (const o of this.objects) {
       if (o.gold || this.rng.next() >= cfg.goldChance) continue;
       this.makeGolden(o);
@@ -344,6 +372,20 @@ export class World {
     // Head start on the first size-up so every round opens with a quick level.
     main.xp = xpForLevel(main.level) * SIZE.startXp;
     this.holes.push(main);
+
+    const rivals = cfg.rivals ?? 0;
+    for (let i = 0; i < rivals; i++) {
+      const h = new WHole();
+      h.main = false;
+      h.rival = true;
+      h.name = RIVALS.names[i % RIVALS.names.length];
+      h.level = Math.min(cfg.maxLevel, Math.max(0, cfg.startLevel + (i % 3) - 1));
+      h.baseR = h.r = radiusForLevel(h.level);
+      h.shield = 3;
+      h.think = i * 0.13;
+      this.placeAwayFromMain(h);
+      this.holes.push(h);
+    }
 
     for (let i = 0; i < cfg.helpers; i++) {
       const h = new WHole();
@@ -676,7 +718,28 @@ export class World {
     o.dirty = true;
   }
 
-  private clampToMap(o: { x: number; z: number }): void {
+  /** Rivals: a hole that passes the edge of the middle map copy comes back in on the other side, one copy over. */
+  private wrapHole(h: WHole): void {
+    const P = this.period;
+    const half = P / 2;
+    let dx = 0;
+    let dz = 0;
+    if (h.x > half) dx = -P;
+    else if (h.x < -half) dx = P;
+    if (h.z > half) dz = -P;
+    else if (h.z < -half) dz = P;
+    if (dx === 0 && dz === 0) return;
+    h.x += dx;
+    h.z += dz;
+    h.target = null;
+    if (h.main) this.events.push({ k: 'wrap', dx, dz });
+  }
+
+  private clampToMap(o: { x: number; z: number }, hole = false): void {
+    if (hole && this.period > 0) {
+      this.wrapHole(o as WHole);
+      return;
+    }
     const h = this.map.half - 0.5;
     if (o.x < -h) o.x = -h;
     else if (o.x > h) o.x = h;
@@ -716,10 +779,78 @@ export class World {
     h.vz += (iz * speed - h.vz) * k;
     h.x += h.vx * dt;
     h.z += h.vz * dt;
-    this.clampToMap(h);
+    this.clampToMap(h, true);
   }
 
-  private findHelperTarget(h: WHole): WObj | null {
+  /** Puts a hole somewhere in the middle copy, at least `min` away from the player. */
+  private placeAwayFromMain(h: WHole, min = 40): void {
+    const half = (this.period || this.map.size) / 2 - 8;
+    const m = this.holes[0];
+    for (let i = 0; i < 12; i++) {
+      h.x = this.rng.range(-half, half);
+      h.z = this.rng.range(-half, half);
+      if (!m || Math.hypot(h.x - m.x, h.z - m.z) >= min) break;
+    }
+    h.vx = h.vz = 0;
+    h.target = null;
+  }
+
+  /**
+   * Rival AI: head for the nearest prop that fits; chase a hole it can swallow when one is close
+   * and keep away from a hole that could swallow it. Wraps like the player at the city seam.
+   */
+  private moveRival(h: WHole, dt: number): void {
+    h.think -= dt;
+    h.shield = Math.max(0, h.shield - dt);
+    let ix = 0;
+    let iz = 0;
+    let threat = false;
+    let prey: WHole | null = null;
+    let preyD = 40 + h.r * 3;
+    for (const o of this.holes) {
+      if (o === h || o.shield > 0) continue;
+      const d = Math.hypot(o.x - h.x, o.z - h.z);
+      if (o.r * RIVALS.eatRatio < h.r && d < preyD) {
+        prey = o;
+        preyD = d;
+      } else if (h.r * RIVALS.eatRatio < o.r && d < 14 + o.r * 2.5) {
+        threat = true;
+        ix -= (o.x - h.x) / (d || 1);
+        iz -= (o.z - h.z) / (d || 1);
+      }
+    }
+    if (!threat) {
+      if (h.think <= 0 || (h.target && h.target.state !== ALIVE)) {
+        h.think = 0.4 + this.rng.next() * 0.3;
+        h.target = this.findHelperTarget(h, 26 + h.r * 2);
+        if (!h.target) {
+          const H = this.period / 2;
+          h.tx = h.x + this.rng.range(-50, 50);
+          h.tz = h.z + this.rng.range(-50, 50);
+          h.tx = Math.max(-H - 20, Math.min(H + 20, h.tx));
+          h.tz = Math.max(-H - 20, Math.min(H + 20, h.tz));
+        }
+      }
+      const tx = prey ? prey.x : h.target ? h.target.x : h.tx;
+      const tz = prey ? prey.z : h.target ? h.target.z : h.tz;
+      const d = Math.hypot(tx - h.x, tz - h.z);
+      if (d > 0.05) {
+        ix = (tx - h.x) / d;
+        iz = (tz - h.z) / d;
+      }
+    }
+    const len = Math.hypot(ix, iz) || 1;
+    const speed = holeSpeed(h.baseR, RIVALS.speed) * (this.running ? 1 : 0);
+    const k = 1 - Math.exp(-6 * dt);
+    h.vx += ((ix / len) * speed - h.vx) * k;
+    h.vz += ((iz / len) * speed - h.vz) * k;
+    h.x += h.vx * dt;
+    h.z += h.vz * dt;
+    this.wrapHole(h);
+    h.r += (h.baseR - h.r) * (1 - Math.exp(-5 * dt));
+  }
+
+  private findHelperTarget(h: WHole, range = 24): WObj | null {
     const fit = SIZE.fit * h.r;
     let best: WObj | null = null;
     let bestD = Infinity;
@@ -731,9 +862,9 @@ export class World {
         best = o;
       }
     };
-    this.grid.query(h.x, h.z, 24, visit);
+    this.grid.query(h.x, h.z, range, visit);
     for (const o of this.movers) {
-      if (Math.abs(o.x - h.x) < 24 && Math.abs(o.z - h.z) < 24) visit(o);
+      if (Math.abs(o.x - h.x) < range && Math.abs(o.z - h.z) < range) visit(o);
     }
     return best;
   }
@@ -762,7 +893,7 @@ export class World {
     h.vz += (iz * speed - h.vz) * k;
     h.x += h.vx * dt;
     h.z += h.vz * dt;
-    this.clampToMap(h);
+    this.clampToMap(h, true);
   }
 
   private processHole(hi: number, dt: number): void {
@@ -867,11 +998,17 @@ export class World {
       cash = o.value * this.cfg.cashMult * comboMult(this.combo, this.cfg.comboCap);
       if (!this.biggest || o.f > this.biggest.f) this.biggest = o;
       this.gainXp(o.xp * this.cfg.xpMult * frontierXpMult(o.f, H.baseR));
+    } else if (H.rival) {
+      // A rival grows from what it eats, like the player; it earns nothing.
+      cash = 0;
+      this.gainXpFor(H, o.xp * RIVALS.xpMult * frontierXpMult(o.f, H.baseR));
     } else {
       this.helperEaten++;
       cash = o.value * this.cfg.cashMult * HELPERS.roundCashShare;
       this.helperCash += cash;
     }
+    // Rivals: props come back later, so the city never runs out.
+    if (this.period > 0 && !o.event) this.respawns.push({ o, at: this.time + (o.mv === MV_NONE ? 70 : 50) + this.rng.range(0, 25) });
     this.cash += cash;
     this.events.push({ k: 'eat', o, hole: hi, cash, combo: H.main ? this.combo : 0 });
   }
@@ -885,6 +1022,94 @@ export class World {
     for (let l = from + 1; l <= h.level; l++) this.events.push({ k: 'level', level: l });
     this.levelsGained += h.level - from;
     h.baseR = radiusForLevel(h.level);
+  }
+
+  /** XP for a rival hole (the player's own goes through gainXp, which also reports level-ups). */
+  private gainXpFor(h: WHole, xp: number): void {
+    if (h.main) return this.gainXp(xp);
+    if (h.level >= this.cfg.maxLevel) return;
+    h.xp += xp;
+    if (spendXp(h, this.cfg.maxLevel)) h.baseR = radiusForLevel(h.level);
+  }
+
+  /** Rivals: bigger holes swallow smaller ones; the loser restarts small, somewhere else, shielded. */
+  private holeDuels(): void {
+    const hs = this.holes;
+    for (let i = 0; i < hs.length; i++) {
+      const a = hs[i];
+      if (a.shield > 0 || (!a.main && !a.rival)) continue;
+      for (let j = 0; j < hs.length; j++) {
+        const b = hs[j];
+        if (i === j || b.shield > 0 || (!b.main && !b.rival)) continue;
+        if (a.r < b.r * RIVALS.eatRatio) continue;
+        if (Math.hypot(a.x - b.x, a.z - b.z) < a.r - 0.35 * b.r) {
+          this.swallowHole(i, j);
+          return;
+        }
+      }
+    }
+  }
+
+  private swallowHole(eater: number, victim: number): void {
+    const a = this.holes[eater];
+    const v = this.holes[victim];
+    a.kills++;
+    const loot = xpForLevel(v.level) * RIVALS.stealFrac * (1 + v.level * 0.1);
+    this.gainXpFor(a, loot);
+    if (a.main) this.rivalCoins += RIVALS.coinsPerLevel * (v.level + 1);
+    else if (v.main) this.deaths++;
+    this.events.push({ k: 'holeEat', eater, victim });
+    v.level = Math.min(this.cfg.maxLevel, Math.max(this.cfg.startLevel, Math.floor(v.level * RIVALS.respawnFrac)));
+    v.xp = 0;
+    v.baseR = radiusForLevel(v.level);
+    v.r = v.baseR;
+    v.shield = 3;
+    const fromX = v.x;
+    const fromZ = v.z;
+    this.placeAwayFromMain(v, v.main ? 0 : 40);
+    // The camera follows the player to the new spot.
+    if (v.main) this.events.push({ k: 'wrap', dx: v.x - fromX, dz: v.z - fromZ });
+  }
+
+  /** Rivals: puts back the props whose time is up, unless a hole is sitting on the spot. */
+  private reviveProps(): void {
+    const q = this.respawns;
+    while (q.length > 0 && q[0].at <= this.time) {
+      const { o } = q[0];
+      let blocked = false;
+      for (const h of this.holes) {
+        if (Math.hypot(h.x - o.homeX, h.z - o.homeZ) < h.r + o.f + 3) blocked = true;
+      }
+      if (blocked) {
+        q[0].at = this.time + 5;
+        q.push(q.shift()!);
+        break;
+      }
+      q.shift();
+      if (o.state !== GONE) continue;
+      o.state = ALIVE;
+      o.x = o.homeX;
+      o.z = o.homeZ;
+      o.y = o.baseY;
+      o.tilt = 0;
+      o.vy = 0;
+      o.wob = 0;
+      o.dirty = true;
+      if (o.mv === MV_NONE) this.grid.insert(o);
+      else {
+        o.from = o.homeFrom;
+        o.to = o.homeTo;
+        if (o.mv === MV_GRAPH) this.initGraphMover(o);
+        else {
+          o.tx = o.x;
+          o.tz = o.z;
+          o.wait = 0.5;
+        }
+        o.brake = 1;
+        o.blocker = null;
+        this.movers.push(o);
+      }
+    }
   }
 
   /**
@@ -952,7 +1177,16 @@ export class World {
   // ------------------------------------------------------------ main step
   step(dt: number): void {
     this.time += dt;
-    if (this.running && !this.opts.demo) {
+    if (this.running && !this.opts.demo && this.cfg.endless) {
+      // Rivals has no timer and no end of its own: only quitting (timeLeft set to 0) stops it.
+      if (this.timeLeft <= 0) {
+        this.timeLeft = 0;
+        this.running = false;
+        this.endedAt = this.time;
+        this.endReason = 'timeUp';
+        this.endDelay = ROUND_END.endDelay;
+      }
+    } else if (this.running && !this.opts.demo) {
       const before = Math.ceil(this.timeLeft);
       this.timeLeft -= dt;
       const after = Math.ceil(this.timeLeft);
@@ -1002,7 +1236,12 @@ export class World {
     }
 
     this.moveMain(dt);
-    for (let i = 1; i < this.holes.length; i++) this.moveHelper(this.holes[i], dt);
+    this.main.shield = Math.max(0, this.main.shield - dt);
+    for (let i = 1; i < this.holes.length; i++) {
+      const h = this.holes[i];
+      if (h.rival) this.moveRival(h, dt);
+      else this.moveHelper(h, dt);
+    }
 
     const mega = this.abilities.mega.active > 0 ? megaScale(this.cfg.abilities.mega.level) : 1;
     const kr = 1 - Math.exp(-5 * dt);
@@ -1022,6 +1261,10 @@ export class World {
       for (let i = 0; i < this.holes.length; i++) this.processHole(i, dt);
     }
     this.updateFalling(dt);
+    if (this.running && this.period > 0) {
+      this.holeDuels();
+      this.reviveProps();
+    }
 
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;

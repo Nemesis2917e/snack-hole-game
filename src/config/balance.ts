@@ -276,6 +276,66 @@ export const TOUR = {
   par: { suburb: 420, farm: 510, downtown: 300, harbor: 330, airport: 450, spaceport: 390, moon: 540 } as Record<MapId, number>,
 };
 
+// ---------------------------------------------------------------- tour + rivals upgrades
+export type TourUpId = 'startSize' | 'growth' | 'speed' | 'magnet' | 'coins';
+
+export interface TourUpDef {
+  id: TourUpId;
+  name: string;
+  icon: string;
+  desc: string;
+  base: number;
+  growth: number;
+  max: number;
+}
+
+/**
+ * Upgrades for Casual Tour and Rivals, bought with coins (earned by eating in those modes). They are
+ * apart from the Classic shop: Classic cash never buys these and these coins never buy Classic items.
+ * Cost = base * growth^level.
+ */
+export const TOUR_UPGRADES: TourUpDef[] = [
+  { id: 'startSize', name: 'Starting Size', icon: 'size', desc: 'Begin each map one size bigger.', base: 60, growth: 1.7, max: 8 },
+  { id: 'growth', name: 'Growth Rate', icon: 'growth', desc: 'Gain size 12% faster.', base: 90, growth: 1.8, max: 8 },
+  { id: 'speed', name: 'Speed', icon: 'speed', desc: 'Glide around 7% faster.', base: 80, growth: 1.9, max: 6 },
+  { id: 'magnet', name: 'Magnet', icon: 'magnet', desc: 'Nearby props slide toward you.', base: 120, growth: 1.9, max: 6 },
+  { id: 'coins', name: 'Coin Value', icon: 'coin', desc: 'Everything you eat pays 25% more coins.', base: 100, growth: 1.8, max: 8 },
+];
+
+export const TOUR_UP = {
+  growthPerLevel: 0.12,
+  speedPerLevel: 0.07,
+  coinPerLevel: 0.25,
+  /** Magnet levels the base Tour hole has, then +0.5 per upgrade level. */
+  magnetPerLevel: 0.5,
+  /** Coins per cash unit eaten (Tour props pay like Classic props, so coins are scaled down). */
+  coinRate: 0.12,
+  /** An upgraded start never gets within this many sizes of a map's goal, so every map still takes a climb. */
+  goalMargin: 2,
+};
+
+/** Rivals mode: other holes roam an endless, repeating city with you. No timer. */
+export const RIVALS = {
+  count: 5,
+  /** Map copies per side: the city is a 2 x 2 grid of the map; holes wrap by one copy width (core/world.ts), so it repeats without end. */
+  tiles: 2,
+  names: ['Gulpy', 'Chomp', 'Void', 'Nibbles', 'Maw', 'Orbit', 'Munch', 'Pit'],
+  /** Rival speed relative to a player hole of the same size. */
+  speed: 0.92,
+  /** Rivals grow from XP like the player, scaled by this. */
+  xpMult: 0.9,
+  /** A hole must be this much bigger (radius) to swallow another one. */
+  eatRatio: 1.25,
+  /** Fraction of a swallowed rival's levels the winner gets back as XP. */
+  stealFrac: 0.4,
+  /** A swallowed hole restarts at this fraction of its size level (rounded down). */
+  respawnFrac: 0.5,
+  /** Seconds a swallowed hole stays away. */
+  respawnDelay: 2.5,
+  /** Coins from a swallowed rival, per size level it had. */
+  coinsPerLevel: 6,
+};
+
 // ---------------------------------------------------------------- prestige
 /**
  * Singularity. Dark Matter is based on lifetime cash: you have earned

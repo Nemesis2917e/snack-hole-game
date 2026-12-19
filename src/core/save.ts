@@ -6,10 +6,12 @@ import {
   OFFLINE,
   SAVE_VERSION,
   SKINS,
+  TOUR_UPGRADES,
   UPGRADES,
   type AbilityId,
   type DmUpgradeId,
   type MapId,
+  type TourUpId,
   type UpgradeId,
 } from '../config/balance';
 import { OBJECT_TYPES } from '../config/objects';
@@ -49,8 +51,16 @@ export interface Stats {
 
 /** Casual Tour progress (core/tour.ts). Tour rounds book nothing else: no cash, Gulpedia, stats or trophies. */
 export interface TourSave {
-  /** The hub is in Tour mode: PLAY starts a Tour round and the panel lists the Tour maps. */
+  /** The hub is in a non-Classic mode (Tour or Rivals): PLAY starts that mode and the upgrade menu shows Tour upgrades. */
   active: boolean;
+  /** With `active`: Rivals (other holes, endless city) instead of the Casual Tour. */
+  rivals: boolean;
+  /** Coins earned in Tour and Rivals; they buy `up`. */
+  coins: number;
+  /** Tour / Rivals upgrade levels. */
+  up: Record<TourUpId, number>;
+  /** Biggest size level reached in Rivals and best rounds, for the stats line. */
+  rivalBest: number;
   /** Tour map PLAY starts; always an open one. */
   selectedMap: MapId;
   /** Maps opened in the Tour; the first is always open. */
@@ -134,6 +144,10 @@ export function defaultSave(now = Date.now()): SaveData {
     skin: 'classic',
     tour: {
       active: false,
+      rivals: false,
+      coins: 0,
+      up: record(TOUR_UPGRADES.map((u) => u.id), 0),
+      rivalBest: 0,
       selectedMap: 'suburb',
       maps: { ...record(MAPS.map((m) => m.id), false), suburb: true },
       bestLevel: record(MAPS.map((m) => m.id), 0),
@@ -252,6 +266,9 @@ function clampToGame(s: SaveData): void {
   t.maps.suburb = true;
   for (let i = MAPS.length - 2; i >= 0; i--) if (t.maps[MAPS[i + 1].id]) t.maps[MAPS[i].id] = true;
   if (!MAPS.some((m) => m.id === t.selectedMap) || t.maps[t.selectedMap] !== true) t.selectedMap = 'suburb';
+  t.coins = Math.floor(t.coins);
+  t.rivalBest = level(t.rivalBest);
+  for (const u of TOUR_UPGRADES) t.up[u.id] = level(t.up[u.id], u.max);
   for (const m of MAPS) {
     t.bestLevel[m.id] = level(t.bestLevel[m.id]);
     t.bestPct[m.id] = Math.min(1, t.bestPct[m.id]);

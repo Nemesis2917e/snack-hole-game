@@ -6,11 +6,12 @@ import {
   MAP_COMPLETE_BONUS,
   PRESTIGE,
   SKINS,
-  TOUR,
+  TOUR_UPGRADES,
   UPGRADES,
   type AbilityId,
   type DmUpgradeId,
   type MapId,
+  type TourUpId,
   type UpgradeId,
 } from '../config/balance';
 import { OBJECT_TYPES, SET_NAMES, type GulpSet } from '../config/objects';
@@ -48,12 +49,15 @@ import {
   upgradeEffectText,
   type SingularityPreview,
 } from '../core/economy';
-import { formatCash, formatDuration, formatNumber, formatPercent, formatRate } from '../core/format';
+import { formatCash, formatNumber, formatPercent, formatRate } from '../core/format';
 import type { SaveData } from '../core/save';
-import { tourComplete, tourLockReason, tourStars, tourStartLevel } from '../core/tour';
+import { tourUpCost, tourUpEffectText } from '../core/tour';
 import { thumbInto } from '../render/thumbs';
 import { card, lockedCard, section, type Card } from './cards';
+import { icon } from './icons';
 import { h, setText } from './dom';
+
+export type HubMode = 'classic' | 'tour' | 'rivals';
 
 export interface HubApi {
   save: SaveData;
@@ -62,8 +66,15 @@ export interface HubApi {
   buyHelperLevel(): void;
   buyAbility(id: AbilityId): void;
   selectMap(id: MapId): void;
-  selectTourMap(id: MapId): void;
-  setTourMode(on: boolean): void;
+  buyTourUp(id: TourUpId): void;
+  /** Steps the hub to a map: selects it when it is open in the current mode, else only previews it. */
+  viewMap(id: MapId): void;
+  /** The map shown behind the hub (selected or previewed). */
+  readonly viewedMap: MapId;
+  /** Why the map cannot be played in the current mode, or null. */
+  mapLock(id: MapId): string | null;
+  setMode(mode: HubMode): void;
+  readonly mode: HubMode;
   buyDm(id: DmUpgradeId): void;
   prestige(): void;
   buySkin(id: string): void;
@@ -255,51 +266,35 @@ function mapsTab(api: HubApi, cards: Card[]): HTMLElement {
   return root;
 }
 
-/** Filled and empty stars, out of 3. */
-export function starText(n: number): string {
-  return '★'.repeat(n) + '☆'.repeat(3 - n);
-}
-
-/** The hub panel in Tour mode: every Tour map with its stars and records, in place of the shop tabs. */
-export function tourPanel(api: HubApi, cards: Card[]): HTMLElement {
+/** The upgrade menu in Tour and Rivals: coin upgrades shared by both modes. */
+export function tourUpgradesPanel(api: HubApi, cards: Card[]): HTMLElement {
   const s = api.save;
-  const t = s.tour;
   const root = h('div', { class: 'tab-body' });
-  root.appendChild(
-    section(
-      tourComplete(s) ? 'Casual Tour 🏆' : 'Casual Tour',
-      'No timer, no shop, no cash: start small and grow on each map at your own pace. Reach the size goal to open the next map. Stars: reach the goal, clear the map, clear it within par.',
-    ),
-  );
-  for (const m of MAPS) {
-    if (!t.maps[m.id]) {
-      root.appendChild(lockedCard(m.icon, m.name, `${tourLockReason(s, m.id)}.`));
-      continue;
-    }
+  root.appendChild(section('Hole upgrades', 'Earn coins by eating in Tour and Rivals, then grow your hole for every map. These work in both modes.'));
+  for (const u of TOUR_UPGRADES) {
     const c = card({
-      icon: m.icon,
-      title: m.name,
-      cls: t.selectedMap === m.id ? 'selected' : '',
-      desc: `${m.blurb} You start at size ${tourStartLevel(m.id) + 1}.`,
-      level: () => starText(tourStars(s, m.id)),
-      effect: () => {
-        const goal = `Goal size ${m.goal + 1} · par ${formatDuration(TOUR.par[m.id])}`;
-        if (t.bestPct[m.id] <= 0) return goal;
-        const clear = t.bestClear[m.id] > 0 ? `, cleared in ${formatDuration(t.bestClear[m.id])}` : '';
-        return `${goal} · best size ${t.bestLevel[m.id] + 1}, ${formatPercent(t.bestPct[m.id])}${clear}`;
-      },
+      icon: h('span', { class: 'card-svg' }, icon(u.icon === 'size' || u.icon === 'growth' || u.icon === 'speed' || u.icon === 'magnet' || u.icon === 'coin' ? u.icon : 'up', 26)),
+      title: u.name,
+      level: () => `Lv ${s.tour.up[u.id]}/${u.max}`,
+      desc: u.desc,
+      effect: () => tourUpEffectText(s, u.id),
       button: {
-        label: () => 'Select',
-        cost: () => '',
-        can: () => true,
-        onClick: () => api.selectTourMap(m.id),
-        doneText: () => (t.selectedMap === m.id ? 'SELECTED' : null),
+        label: () => 'Upgrade',
+        cost: () => `${formatNumber(tourUpCost(s, u.id))} coins`,
+        can: () => tourUpCost(s, u.id) <= s.tour.coins,
+        onClick: () => api.buyTourUp(u.id),
+        doneText: () => (s.tour.up[u.id] >= u.max ? 'MAX' : null),
       },
     });
     cards.push(c);
     root.appendChild(c.el);
   }
   return root;
+}
+
+/** Filled and empty stars, out of 3. */
+export function starText(n: number): string {
+  return '\u2605'.repeat(n) + '\u2606'.repeat(3 - n);
 }
 
 /** The Singularity panel's "Resets" and "You keep" lists, with this run's numbers. */

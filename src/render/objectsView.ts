@@ -179,6 +179,11 @@ export class ObjectsView {
     this.refill(time);
   }
 
+  /** Picks the visible props again on the next frame (the camera jumped). */
+  invalidateCull(): void {
+    this.cullView.x = NaN;
+  }
+
   setShadows(on: boolean): void {
     this.shadows = on;
     // Shadows add the props that are out of sight but cast into it: pick the set again.

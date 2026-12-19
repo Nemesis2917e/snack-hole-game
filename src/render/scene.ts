@@ -33,6 +33,14 @@ const HELPER_SKIN: SkinDef = {
   cost: 0,
 };
 
+const RIVAL_SKINS: SkinDef[] = [
+  { id: 'rv0', name: 'Rival', rim: '#ff6b6b', glow: '#ffb3b3', swirl: 'spiral', swirlColor: '#7a1f1f', cost: 0 },
+  { id: 'rv1', name: 'Rival', rim: '#ffb347', glow: '#ffdca3', swirl: 'rings', swirlColor: '#7a4a10', cost: 0 },
+  { id: 'rv2', name: 'Rival', rim: '#4cd964', glow: '#a8f5b4', swirl: 'stars', swirlColor: '#145a22', cost: 0 },
+  { id: 'rv3', name: 'Rival', rim: '#40c4ff', glow: '#a8e6ff', swirl: 'spiral', swirlColor: '#0b4a66', cost: 0 },
+  { id: 'rv4', name: 'Rival', rim: '#ff7ad9', glow: '#ffc0ee', swirl: 'rings', swirlColor: '#7a1f62', cost: 0 },
+];
+
 /** Owns the three.js renderer, scene, lights, camera rig and all world visuals. */
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
@@ -183,9 +191,16 @@ export class GameRenderer {
     this.setMap(world.map);
     this.objects.setWorld(world, this.shadowsOn);
     while (this.holeViews.length < world.holes.length) {
-      const v = new HoleView(this.holeViews.length === 0 ? this.skin : HELPER_SKIN, this.holeViews.length > 0);
+      const i = this.holeViews.length;
+      const hole = world.holes[i];
+      const skin = i === 0 ? this.skin : hole.rival ? RIVAL_SKINS[(i - 1) % RIVAL_SKINS.length] : HELPER_SKIN;
+      const v = new HoleView(skin, i > 0);
       this.holeViews.push(v);
       this.scene.add(v.group);
+    }
+    // Views are reused between rounds: Rivals mode colours them per rival, others use the helper look.
+    for (let i = 1; i < world.holes.length; i++) {
+      this.holeViews[i].setSkin(world.holes[i].rival ? RIVAL_SKINS[(i - 1) % RIVAL_SKINS.length] : HELPER_SKIN);
     }
     // Keep the current distance/yaw so the camera glides from the hub view into the round.
     if (!this.camInit) {
@@ -193,6 +208,13 @@ export class GameRenderer {
       this.camDist = this.desiredDist(world.main.r);
       this.camInit = true;
     }
+  }
+
+  /** Rivals: the player's hole jumped by (dx, dz) across the city seam; the camera jumps with it. */
+  shiftCamera(dx: number, dz: number): void {
+    this.camTarget.x += dx;
+    this.camTarget.z += dz;
+    this.objects.invalidateCull();
   }
 
   setSkin(skin: SkinDef): void {

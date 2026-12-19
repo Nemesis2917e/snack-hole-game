@@ -30,7 +30,7 @@ npm run smoke      # browser smoke test (needs Google Chrome)
 | Steer | Mouse (distance from centre = speed), WASD or arrows | Drag anywhere |
 | Dash / Vortex / Mega Mouth | Space or 1 / 2 / 3 | On-screen buttons |
 | Play | Click PLAY or Enter | Tap PLAY |
-| Settings / Pause | Esc | ⚙️ / ⏸ |
+| Settings / Pause | Esc | Gear / pause buttons |
 
 Gamepads work too: stick or d-pad steers, A / X / Y for abilities, Start pauses.
 
@@ -39,7 +39,9 @@ Gamepads work too: stick or d-pad steers, A / X / Y for abilities, Start pauses.
 - 7 procedural maps with traffic, animals and events; 124 prop types
 - Timed rounds with combos, golden props, landmarks and an early finish when you run out of snacks
 - Upgrades, helper holes, abilities, Singularity prestige with endless tiers, skins
-- Casual Tour: no timer and no shop, grow through every map at your own pace
+- Casual Tour: no timer and no cash shop, grow through every map at your own pace, with coin upgrades (start size, growth, speed, magnet, coin value)
+- Rivals: other holes roam an endless, repeating city with you (no timer); bigger holes swallow smaller ones
+- Phone-first menus: PLAY at the bottom, an Upgrades sheet, and closed maps you can preview behind a lock notice
 - Gulpedia collection and 42 trophies
 - Save export / import, offline earnings, installable and playable offline
 
@@ -50,6 +52,13 @@ In `npm run dev`, press **`` ` ``** (backtick) for the debug panel. URL flags fo
 
 [DESIGN.md](DESIGN.md) covers the economy, pacing and architecture; [CREDITS.md](CREDITS.md)
 lists third-party assets.
+
+## This version
+
+This copy is a Flutter WebView port by ForgeByte Tech: mobile-first menus, Tour upgrades, the Rivals
+mode and an in-game Credits screen (Settings > Credits & license). Run the **WebView build**
+workflow (Actions tab) to get `snack-hole-webview` with the built game for the app.
+It stays under the original MIT license by SamadiPour.
 
 ## License
 
