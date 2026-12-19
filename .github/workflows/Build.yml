@@ -1,0 +1,49 @@
+name: Build and Release Game
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build game
+        run: npm run itch
+
+      - name: Package compiled game
+        run: |
+          cd itch/build
+          zip -r ../../snack-hole-compiled.zip .
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}-${{ github.run_attempt }}
+          name: Game Build #${{ github.run_number }}
+          body: |
+            Automated compiled game release.
+
+            Commit: ${{ github.sha }}
+            Build: ${{ github.run_number }}
+
+          files: snack-hole-compiled.zip
+          fail_on_unmatched_files: true
+          make_latest: true
